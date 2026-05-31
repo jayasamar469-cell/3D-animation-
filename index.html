@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Interactive Gesture Particle System</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #ffffff;
+        }
+        #canvas-container {
+            width: 100%;
+            height: 100%;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+        #webcam {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 200px;
+            height: 150px;
+            object-fit: cover;
+            border: 2px solid #00ffcc;
+            border-radius: 12px;
+            transform: scaleX(-1); /* Mirror view */
+            z-index: 10;
+            box-shadow: 0 0 20px rgba(0, 255, 204, 0.3);
+            background: #222;
+        }
+        #interface {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            background: rgba(10, 15, 30, 0.75);
+            padding: 25px;
+            border-radius: 16px;
+            border: 1px solid rgba(0, 255, 204, 0.2);
+            backdrop-filter: blur(8px);
+            pointer-events: none;
+            max-width: 320px;
+        }
+        h1 {
+            margin: 0 0 10px 0;
+            font-size: 22px;
+            letter-spacing: 1px;
+            color: #00ffcc;
+            text-transform: uppercase;
+        }
+        .status-container {
+            display: flex;
+            align-items: center;
+            margin-bottom: 20px;
+            font-size: 14px;
+        }
+        #status-dot {
+            width: 10px;
+            height: 10px;
+            background-color: #ff3366;
+            border-radius: 50%;
+            margin-right: 10px;
+            box-shadow: 0 0 8px #ff3366;
+            transition: all 0.3s ease;
+        }
+        .guide-box {
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            padding-top: 15px;
+        }
+        .guide-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 10px;
+            font-size: 13px;
+            opacity: 0.85;
+        }
+        .gesture-icon {
+            font-size: 18px;
+            margin-right: 12px;
+            min-width: 24px;
+            text-align: center;
+        }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    <video id="webcam" autoplay playsinline></video>
+
+    <div id="interface">
+        <h1>Kinetic Matrix</h1>
+        <div class="status-container">
+            <div id="status-dot"></div>
+            <span id="status-text">Warming up system...</span>
+        </div>
+        <div class="guide-box">
+            <div class="guide-item">
+                <span class="gesture-icon">🖐️</span>
+                <span><b>5 Fingers:</b> Saturn Rings Template</span>
+            </div>
+            <div class="guide-item">
+                <span class="gesture-icon">✌️</span>
+                <span><b>2-3 Fingers:</b> Mathematical Heart</span>
+            </div>
+            <div class="guide-item">
+                <span class="gesture-icon">✊</span>
+                <span><b>Fist/0-1:</b> Supernova Explosion</span>
+            </div>
+            <div class="guide-item">
+                <span class="gesture-icon">↔️</span>
+                <span>Move hand around to rotate matrix</span>
+            </div>
+            <div class="guide-item">
+                <span class="gesture-icon">👌</span>
+                <span>Pinch/Spread fingers to Scale size</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Globals & Config ---
+        const PARTICLE_COUNT = 12000;
+        let scene, camera, renderer, particleSystem, geometry;
+        let positions, colors;
+        let targetPositions, targetColors;
+        
+        // Interactive transformation states
+        let currentScale = 1.0, targetScale = 1.0;
+        let currentRotationX = 0, targetRotationX = 0;
+        let currentRotationY = 0, targetRotationY = 0;
+        let isTrackingActive = false;
+
+        // Geometric Morph Blueprints
+        const templates = {
+            saturn: new Float32Array(PARTICLE_COUNT * 3),
+            heart: new Float32Array(PARTICLE_COUNT * 3),
+            fireworks: new Float32Array(PARTICLE_COUNT * 3)
+        };
+        let activeTargetArray;
+
+        const UI_DOT = document.getElementById('status-dot');
+        const UI_TEXT = document.getElementById('status-text');
+
+        // --- Initialize Three.js Environment ---
+        function initGraphics() {
+            const container = document.getElementById('canvas-container');
+            
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x050505, 0.05);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.z = 7;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            // Setup CPU Buffer Arrays
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            colors = new Float32Array(PARTICLE_COUNT * 3);
+            targetColors = new Float32Array(PARTICLE_COUNT * 3);
+
+            // Populate Initial States with Random Chaos
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                positions[i] = (Math.random() - 0.5) * 10;
+            }
+
+            generateTemplates();
+
+            // Establish Default Active Array & Color Targets
+            activeTargetArray = templates.saturn;
+            setTargetColorProfile('saturn');
+            SystemColorTransfer Instantaneous(); // Instant assign colors on startup
+
+            // Bind Arrays to WebGL buffer attributes
+            geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            // Custom procedural radial glow particle texture
+            const material = new THREE.PointsMaterial({
+                size: 0.045,
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.85,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            particleSystem = new THREE.Points(geometry, material);
+            scene.add(particleSystem);
+
+            window.addEventListener('resize', onWindowResize);
+            animate();
+        }
+
+        // --- Mathematical Formula Structural Generators ---
+        function generateTemplates() {
+            // 1. Saturn Matrix (Planet Spherical Shell + Flat Dense Accretion Disk)
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                if (i < PARTICLE_COUNT * 0.35) {
+                    // Central Sphere Core
+                    const u = Math.random();
+                    const v = Math.random();
+                    const theta = u * 2.0 * Math.PI;
+                    const phi = Math.acos(2.0 * v - 1.0);
+                    const r = 1.2 + Math.random() * 0.1;
+                    templates.saturn[i3] = r * Math.sin(phi) * Math.cos(theta);
+                    templates.saturn[i3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+                    templates.saturn[i3 + 2] = r * Math.cos(phi);
+                } else {
+                    // Accretion Ring Field
+                    const theta = Math.random() * Math.PI * 2;
+                    const r = 1.9 + Math.random() * 1.6;
+                    templates.saturn[i3] = r * Math.cos(theta);
+                    templates.saturn[i3 + 1] = (Math.random() - 0.5) * 0.08;
+                    templates.saturn[i3 + 2] = r * Math.sin(theta);
+                }
+            }
+
+            // 2. Parametric Heart Vector Mapping
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                const t = Math.random() * Math.PI * 2;
+                // Classical 3D parametric equations scaled appropriately
+                const x = 16 * Math.pow(Math.sin(t), 3);
+                const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+                const z = (Math.random() - 0.5) * 6; 
+                
+                templates.heart[i3] = x * 0.14;
+                templates.heart[i3 + 1] = y * 0.14;
+                templates.heart[i3 + 2] = z * 0.14;
+            }
+
+            // 3. Supernova/Fireworks Radial Distribution
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos((Math.random() * 2) - 1);
+                const varianceRadius = 3.5 + Math.random() * 2.5;
+
+                templates.fireworks[i3] = varianceRadius * Math.sin(phi) * Math.cos(theta);
+                templates.fireworks[i3 + 1] = varianceRadius * Math.sin(phi) * Math.sin(theta);
+                templates.fireworks[i3 + 2] = varianceRadius * Math.cos(phi);
+            }
+        }
+
+        // --- Linear Interpolation Color Mixer ---
+        function setTargetColorProfile(type) {
+            const c1 = new THREE.Color();
+            const c2 = new THREE.Color();
+
+            if (type === 'saturn') {
+                c1.setHex(0x00ffcc); // Neon Teal
+                c2.setHex(0x0044ff); // Cosmic Cyan-Blue
+            } else if (type === 'heart') {
+                c1.setHex(0xff0055); // Vivid Crimson
+                c2.setHex(0xffaa00); // Solar Gold Glow
+            } else {
+                c1.setHex(0xff5500); // Fiery Orange
+                c2.setHex(0xaa00ff); // Electric Purple Burst
+            }
+
+            const activeColor = new THREE.Color();
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                // Random mix between base channels creates depth spectrum
+                activeColor.copy(c1).lerp(c2, Math.random());
+                targetColors[i3] = activeColor.r;
+                targetColors[i3 + 1] = activeColor.g;
+                targetColors[i3 + 2] = activeColor.b;
+            }
+        }
+
+        function SystemColorTransferInstantaneous() {
+            for(let i=0; i<PARTICLE_COUNT*3; i++) {
+                colors[i] = targetColors[i];
+            }
+        }
+
+        // --- Computer Vision Pipeline Processing (MediaPipe) ---
+        function onHandTrackingResults(results) {
+            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+                if (isTrackingActive) {
+                    isTrackingActive = false;
+                    UI_DOT.style.backgroundColor = '#ff3366';
+                    UI_DOT.style.boxShadow = '0 0 8px #ff3366';
+                    UI_TEXT.innerText = 'Searching for Hand...';
+                }
+                // Return gracefully; animation thread will automatically engage slow idle drift
+                return;
+            }
+
+            if (!isTrackingActive) {
+                isTrackingActive = true;
+                UI_DOT.style.backgroundColor = '#00ffcc';
+                UI_DOT.style.boxShadow = '0 0 8px #00ffcc';
+                UI_TEXT.innerText = 'Matrix Linked ⚡';
+            }
+
+            const landmarks = results.multiHandLandmarks[0];
+
+            // 1. Angular Spatial Coordinates via Wrist Node Tracking
+            const wrist = landmarks[0];
+            targetRotationY = (wrist.x - 0.5) * 4.5;
+            targetRotationX = (wrist.y - 0.5) * 4.5;
+
+            // 2. Proportional Scaling derived from Index-to-Thumb Pinch Vector 
+            const thumbTip = landmarks[4];
+            const indexTip = landmarks[8];
+            const distance = Math.sqrt(
+                Math.pow(thumbTip.x - indexTip.x, 2) +
+                Math.pow(thumbTip.y - indexTip.y, 2) +
+                Math.pow(thumbTip.z - indexTip.z, 2)
+            );
+            // Linear transformation constraint tracking limits
+            let calculatedScale = THREE.MathUtils.mapLinear(distance, 0.03, 0.25, 0.4, 2.5);
+            targetScale = THREE.MathUtils.clamp(calculatedScale, 0.3, 3.0);
+
+            // 3. Finite State Gesture Engine (Structural Switching via Extended Fingers)
+            let extendedFingers = 0;
+            // Strict Y-coordinate inversion logic for basic tip-to-knuckle check
+            if (landmarks[8].y < landmarks[6].y) extendedFingers++;   // Index
+            if (landmarks[12].y < landmarks[10].y) extendedFingers++; // Middle
+            if (landmarks[16].y < landmarks[14].y) extendedFingers++; // Ring
+            if (landmarks[20].y < landmarks[18].y) extendedFingers++; // Pinky
+            // Absolute horizontal displacement check for Thumb
+            if (Math.abs(landmarks[4].x - landmarks[2].x) > 0.06) extendedFingers++;
+
+            // Map State Transitions smoothly
+            if (extendedFingers <= 1) {
+                if (activeTargetArray !== templates.fireworks) {
+                    activeTargetArray = templates.fireworks;
+                    setTargetColorProfile('fireworks');
+                }
+            } else if (extendedFingers >= 2 && extendedFingers <= 3) {
+                if (activeTargetArray !== templates.heart) {
+                    activeTargetArray = templates.heart;
+                    setTargetColorProfile('heart');
+                }
+            } else {
+                if (activeTargetArray !== templates.saturn) {
+                    activeTargetArray = templates.saturn;
+                    setTargetColorProfile('saturn');
+                }
+            }
+        }
+
+        // --- Continuous Engine Loops ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const posAttr = geometry.attributes.position.array;
+            const colAttr = geometry.attributes.color.array;
+
+            // Smooth Interpolation Step (Vector Morph Speed Factor)
+            const morphVelocity = 0.065;
+            const colorVelocity = 0.04;
+
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                // Morph structural coordinates
+                posAttr[i] += (activeTargetArray[i] - posAttr[i]) * morphVelocity;
+                // Transition chromatic fields
+                colAttr[i] += (targetColors[i] - colAttr[i]) * colorVelocity;
+            }
+
+            geometry.attributes.position.needsUpdate = true;
+            geometry.attributes.color.needsUpdate = true;
+
+            // Smoothly ease object transforms
+            currentScale += (targetScale - currentScale) * 0.1;
+            particleSystem.scale.set(currentScale, currentScale, currentScale);
+
+            if (isTrackingActive) {
+                currentRotationX += (targetRotationX - currentRotationX) * 0.1;
+                currentRotationY += (targetRotationY - currentRotationY) * 0.1;
+                particleSystem.rotation.x = currentRotationX;
+                particleSystem.rotation.y = currentRotationY;
+            } else {
+                // Idle cinematic rotation when hand is missing
+                particleSystem.rotation.y += 0.004;
+                particleSystem.rotation.x = Math.sin(Date.now() * 0.0005) * 0.2;
+                targetScale = 1.0; 
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- System Entry Pipeline Initializer ---
+        window.addEventListener('DOMContentLoaded', () => {
+            initGraphics();
+
+            const videoElement = document.getElementById('webcam');
+            
+            const hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.6,
+                minTrackingConfidence: 0.6
+            });
+
+            hands.onResults(onHandTrackingResults);
+
+            const cameraInput = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({ image: videoElement });
+                },
+                width: 640,
+                height: 480
+            });
+
+            cameraInput.start()
+                .then(() => {
+                    UI_TEXT.innerText = 'Searching for Hand...';
+                })
+                .catch(err => {
+                    UI_TEXT.innerText = 'Camera access blocked.';
+                    console.error("Camera initial failure:", err);
+                });
+        });
+    </script>
+</body>
+</html>
